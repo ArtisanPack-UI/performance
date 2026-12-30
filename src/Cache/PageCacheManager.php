@@ -3,7 +3,7 @@
 /**
  * Page cache manager.
  *
- * Caches full HTML responses keyed by request path + vary headers and serves
+ * Caches full HTML responses keyed by host, path and vary headers and serves
  * them back on subsequent matching requests. Pattern-based invalidation is
  * supported on every driver via a per-store key index, since most Laravel
  * cache stores (file, database, array) don't expose native pattern deletion.
@@ -26,6 +26,7 @@ use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -87,12 +88,45 @@ class PageCacheManager
     public const IN_PROCESS_QUEUE_DRIVERS = [ 'sync', 'deferred' ];
 
     /**
+     * Query parameters that never change what a page shows.
+     *
+     * Used when `page_cache.ignore_query_params` isn't configured. A request
+     * whose query holds only these may be answered with the page stored for
+     * the address without a query, but never stores one itself.
+     *
+     * @since 1.2.1
+     *
+     * @var array<int, string>
+     */
+    public const DEFAULT_IGNORED_QUERY_PARAMS = [
+        'utm_source',
+        'utm_medium',
+        'utm_campaign',
+        'utm_term',
+        'utm_content',
+        'utm_id',
+        'gclid',
+        'gbraid',
+        'wbraid',
+        'dclid',
+        'fbclid',
+        'msclkid',
+    ];
+
+    /**
      * Stores a rendered response for the given request.
      *
      * No-ops when the request is not cacheable (POST/PUT/DELETE, authenticated
      * users when configured, excluded paths). The cached entry holds the
      * response status, the body, and a small subset of safe headers so the
      * exact response can be reconstructed on a HIT.
+     *
+     * The session's CSRF token is replaced with a marker before the page is
+     * stored, so one visitor's token never reaches another. The marker is
+     * random for each entry: a fixed one could be planted in page content to
+     * have a visitor's token printed where it doesn't belong.
+     * Only the fields that are meant to hold a token are changed. A page that
+     * has it anywhere else isn't stored.
      *
      * @since 1.0.0
      *
@@ -109,12 +143,32 @@ class PageCacheManager
             return;
         }
 
+        // A page made for `?utm_source=x` can hold that value in its links,
+        // so only the request without a query may fill the shared entry.
+        if ( ! $this->cachesQueryStrings() && $this->hasQuery( $request ) ) {
+            return;
+        }
+
         $key     = $this->cacheKeyFor( $request );
         $payload = [
             'status'  => $response->getStatusCode(),
             'content' => (string) $response->getContent(),
             'headers' => $this->preservableHeaders( $response ),
         ];
+
+        $token = $this->sessionToken();
+
+        if ( null !== $token && str_contains( $payload['content'], $token ) ) {
+            $marker  = Str::random( 40 );
+            $content = CsrfTokenFields::replace( $payload['content'], $token, $marker );
+
+            if ( null === $content ) {
+                return;
+            }
+
+            $payload['token_marker'] = $marker;
+            $payload['content']      = $content;
+        }
 
         $this->store()->put( $key, $payload, $this->ttl() );
 
@@ -130,6 +184,10 @@ class PageCacheManager
      * here means tests can inspect the raw payload without touching HTTP
      * symfony objects.
      *
+     * A page that was stored with a CSRF token gets the current visitor's
+     * token. Without a started session there is none to give, so the entry
+     * is treated as a miss.
+     *
      * @since 1.0.0
      *
      * @param  Request  $request  Incoming request.
@@ -144,7 +202,27 @@ class PageCacheManager
 
         $payload = $this->store()->get( $this->cacheKeyFor( $request ) );
 
-        return is_array( $payload ) ? $payload : null;
+        if ( ! is_array( $payload ) ) {
+            return null;
+        }
+
+        $marker = $payload['token_marker'] ?? null;
+
+        unset( $payload['token_marker'] );
+
+        if ( ! is_string( $marker ) || '' === $marker ) {
+            return $payload;
+        }
+
+        $token = $this->sessionToken();
+
+        if ( null === $token ) {
+            return null;
+        }
+
+        $payload['content'] = str_replace( $marker, $token, (string) ( $payload['content'] ?? '' ) );
+
+        return $payload;
     }
 
     /**
@@ -368,10 +446,11 @@ class PageCacheManager
     /**
      * Builds the cache key for the given request.
      *
-     * The key incorporates the request method, full path with query string
-     * (when query-string caching is enabled), and a digest of the configured
-     * `vary_by` header values so requests that differ only in `Accept-Encoding`
-     * land on distinct entries.
+     * The key incorporates the request method, scheme and host, full path with
+     * query string (when query-string caching is enabled), and a digest of the
+     * configured `vary_by` header values so requests that differ only in
+     * `Accept-Encoding` land on distinct entries. The host matters because a
+     * page's own links are built from it.
      *
      * @since 1.0.0
      *
@@ -381,9 +460,9 @@ class PageCacheManager
     {
         $path = ltrim( $request->path(), '/' );
 
-        $components = [ $request->getMethod(), $path ];
+        $components = [ $request->getMethod(), $request->getSchemeAndHttpHost(), $path ];
 
-        if ( (bool) config( 'artisanpack.performance.page_cache.cache_query_strings', false ) ) {
+        if ( $this->cachesQueryStrings() ) {
             $query = $request->getQueryString();
 
             if ( null !== $query && '' !== $query ) {
@@ -391,7 +470,7 @@ class PageCacheManager
                 // /products?a=1&b=2 collapse to the same cache entry.
                 parse_str( $query, $parsed );
                 ksort( $parsed );
-                $components[] = http_build_query( $parsed );
+                $components[] = '?' . http_build_query( $parsed );
             }
         }
 
@@ -405,7 +484,9 @@ class PageCacheManager
             $components[] = $header . '=' . (string) $request->headers->get( $header, '' );
         }
 
-        return self::KEY_PREFIX . sha1( implode( '|', $components ) );
+        // Serialized rather than joined with a separator, so a path that
+        // contains the separator can't produce another page's key.
+        return self::KEY_PREFIX . sha1( serialize( $components ) );
     }
 
     /**
@@ -415,6 +496,9 @@ class PageCacheManager
      * - Method allow-list (GET / HEAD only).
      * - `page_cache.exclude_routes` glob list.
      * - `page_cache.exclude_when` rules (authenticated, has_flash).
+     * - The query string: unless `page_cache.cache_query_strings` is on, a
+     *   request is only eligible when it has no query, or only parameters
+     *   listed in `page_cache.ignore_query_params`.
      *
      * @since 1.0.0
      *
@@ -433,6 +517,10 @@ class PageCacheManager
         }
 
         if ( $this->matchesExcludeWhen( $request ) ) {
+            return false;
+        }
+
+        if ( ! $this->cachesQueryStrings() && $this->hasMeaningfulQuery( $request ) ) {
             return false;
         }
 
@@ -499,6 +587,70 @@ class PageCacheManager
     public function ttl(): int
     {
         return (int) config( 'artisanpack.performance.page_cache.ttl', 3600 );
+    }
+
+    /**
+     * Reports whether query strings are part of the cache key.
+     *
+     * @since 1.2.1
+     */
+    protected function cachesQueryStrings(): bool
+    {
+        return (bool) config( 'artisanpack.performance.page_cache.cache_query_strings', false );
+    }
+
+    /**
+     * Reports whether the request has any query string at all.
+     *
+     * @since 1.2.1
+     *
+     * @param  Request  $request  Incoming request.
+     */
+    protected function hasQuery( Request $request ): bool
+    {
+        return 0 !== $request->query->count() || '' !== (string) $request->getQueryString();
+    }
+
+    /**
+     * Reports whether the query holds a parameter that may change the page.
+     *
+     * @since 1.2.1
+     *
+     * @param  Request  $request  Incoming request.
+     */
+    protected function hasMeaningfulQuery( Request $request ): bool
+    {
+        $ignored = (array) config(
+            'artisanpack.performance.page_cache.ignore_query_params',
+            self::DEFAULT_IGNORED_QUERY_PARAMS,
+        );
+
+        foreach ( $request->query->keys() as $name ) {
+            if ( ! in_array( (string) $name, $ignored, true ) ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns the CSRF token of the current session, or null without one.
+     *
+     * Reads the same store as Laravel's `csrf_token()` helper, since that is
+     * what printed the token into the page.
+     *
+     * @since 1.2.1
+     */
+    protected function sessionToken(): ?string
+    {
+        try {
+            $token = app( 'session' )->token();
+        } catch ( Throwable ) {
+            return null;
+        }
+
+        return is_string( $token ) && '' !== $token ? $token : null;
     }
 
     /**
