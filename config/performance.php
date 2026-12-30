@@ -230,6 +230,24 @@ return [
         'exclude_when' => ['authenticated', 'has_flash'],
         'vary_by' => ['Accept-Encoding'],
         'cache_query_strings' => false,
+        // While `cache_query_strings` is off, requests with a query string
+        // skip the cache. These parameters are the exception: they never
+        // change the page, so such a request may be served the stored copy
+        // of the plain address. It never stores one itself.
+        'ignore_query_params' => [
+            'utm_source',
+            'utm_medium',
+            'utm_campaign',
+            'utm_term',
+            'utm_content',
+            'utm_id',
+            'gclid',
+            'gbraid',
+            'wbraid',
+            'dclid',
+            'fbclid',
+            'msclkid',
+        ],
     ],
 
     /*

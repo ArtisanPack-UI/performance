@@ -24,6 +24,8 @@ Wraps the request lifecycle around `PageCacheManager`. On cacheable GET requests
 - Applied per-route or per-group — the package does not register it globally so applications control which routes opt in.
 - Skips authenticated requests unless `page_cache.include_authenticated` is `true`.
 - Skips routes listed in `page_cache.exclude_routes`.
+- Skips requests with a query string unless `page_cache.cache_query_strings` is `true` or every parameter is in `page_cache.ignore_query_params` (since 1.2.1).
+- Belongs inside the `web` group, so each visitor gets their own CSRF token in a cached page (since 1.2.1).
 
 ```php
 Route::middleware([\ArtisanPackUI\Performance\Http\Middleware\PageCache::class])

@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-29
+
+A security release for sites that use the page cache (`PERF_PAGE_CACHE=true` with the `PageCache` middleware). It is off by default, and sites that never turned it on aren't affected.
+
+### Security
+
+- **Pages are stored per host.** The cache key held only the path, so on an app that answers on more than one host, a page made for one could be served on another, with links to the wrong host.
+- **Query strings no longer share an entry.** With `page_cache.cache_query_strings` off (the default), `/search?q=a` could be answered with the page for `/search?q=b`. Requests with a query string now skip the cache, except for the parameters in `page_cache.ignore_query_params`.
+- **CSRF tokens are never stored.** A cached page held the token of the visitor it was made for. The token is now taken out before the page is stored, and each visitor gets their own, so forms on cached pages work too.
+
+### Added
+
+- `page_cache.ignore_query_params`: query parameters that never change the page (`utm_*`, `gclid`, `fbclid` and similar by default). Such a request can be served the stored copy of the plain address, but never stores one.
+
+### Upgrading
+
+- Pages cached by 1.2.0 aren't used any more. Run `php artisan perf:purge-cache --type=page` after deploying to remove them.
+- If your pages use query strings for things like pagination and you want those cached, turn on `page_cache.cache_query_strings`.
+- Run the `PageCache` middleware after `StartSession` (inside the `web` group). Outside it, pages that contain a CSRF token aren't served from the cache.
+- `perf:warm-cache` fills the cache for the host in the URLs it requests, so `APP_URL` has to match the address that visitors use.
+
 ## [1.2.0] - 2026-10-22
 
 Moves dashboard-triggered cache warming onto the queue and time-boxes every warm request, so warming from a web request can no longer tie up (or deadlock) the PHP worker pool. Also moves tag releases into a dedicated workflow that imports the docs on the docs site.
