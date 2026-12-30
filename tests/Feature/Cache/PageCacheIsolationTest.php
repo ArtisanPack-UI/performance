@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 use ArtisanPackUI\Performance\Cache\PageCacheManager;
 use ArtisanPackUI\Performance\Http\Middleware\PageCache;
+use ArtisanPackUI\Performance\Support\MonitorDirectives;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Route;
@@ -20,6 +21,7 @@ beforeEach( function (): void {
     Route::middleware( [ 'web', PageCache::class ] )->group( function (): void {
         Route::get( '/search', fn ( Request $request ) => isolationPage( e( $request->fullUrl() ) ) );
         Route::get( '/form', fn () => isolationPage( '<input name="_token" value="' . csrf_token() . '">' ) );
+        Route::get( '/holds', fn () => isolationPage( str_replace( 'TOKEN', csrf_token(), config( 'isolation.body' ) ) ) );
     } );
 } );
 
@@ -143,3 +145,60 @@ it( 'treats a page with a token as a miss when there is no session', function ()
 
     expect( app( PageCacheManager::class )->getCachedResponse( Request::create( 'http://localhost/form' ) ) )->toBeNull();
 } );
+
+it( 'fills in the token wherever Laravel, Livewire and this package put it', function ( string $body ): void {
+    config( [ 'isolation.body' => $body ] );
+
+    $first  = str_repeat( 'a', 40 );
+    $second = str_repeat( 'b', 40 );
+
+    visitAs( $first, '/holds' );
+    $response = visitAs( $second, '/holds' );
+
+    expect( cacheState( $response ) )->toBe( 'HIT' )
+        ->and( $response->getContent() )->toBe( '<html>' . str_replace( 'TOKEN', $second, $body ) . '</html>' );
+} )->with( [
+    '@csrf'                  => [ '<input type="hidden" name="_token" value="TOKEN" autocomplete="off">' ],
+    'two forms'              => [ '<input name="_token" value="TOKEN"><p title="a > b">x</p><INPUT VALUE=\'TOKEN\' name=_token />' ],
+    'meta tag'               => [ '<meta name="csrf-token" content="TOKEN">' ],
+    'Livewire script tag'    => [ '<script src="/livewire/livewire.js?id=1"  data-csrf="TOKEN" data-update-uri="/livewire/update" data-navigate-once="true"></script>' ],
+    'Livewire configuration' => [ '<script  data-navigate-once="true">window.livewireScriptConfig = {"csrf":"TOKEN","uri":"\/livewire\/update"};</script>' ],
+] );
+
+it( 'fills in the token in the monitoring script', function (): void {
+    config( [ 'isolation.body' => MonitorDirectives::renderConfigBlock( MonitorDirectives::buildConfig( [ 'csrfToken' => 'TOKEN' ] ) ) ] );
+
+    visitAs( str_repeat( 'a', 40 ), '/holds' );
+    $response = visitAs( str_repeat( 'b', 40 ), '/holds' );
+
+    expect( cacheState( $response ) )->toBe( 'HIT' )
+        ->and( $response->getContent() )->toContain( '"csrfToken":"' . str_repeat( 'b', 40 ) . '"' );
+} );
+
+it( 'never puts a token where a visitor planted theirs', function ( string $body ): void {
+    config( [ 'isolation.body' => '<input name="_token" value="TOKEN">' . $body ] );
+
+    $second = str_repeat( 'b', 40 );
+
+    visitAs( str_repeat( 'a', 40 ), '/holds' );
+    $response = visitAs( $second, '/holds' );
+
+    // The page is made again, so this visitor's own page is all they get.
+    expect( cacheState( $response ) )->toBe( 'MISS' )
+        ->and( app( PageCacheManager::class )->getCachedResponse( Request::create( 'http://localhost/holds' ) ) )->toBeNull();
+} )->with( [
+    'image address'          => [ '<img src="https://evil.example/?t=TOKEN">' ],
+    'link'                   => [ '<a href="https://evil.example/TOKEN">x</a>' ],
+    'text'                   => [ '<p>TOKEN</p>' ],
+    'field in an attribute'  => [ '<img src="https://evil.example/?<input name=\'_token\' value=\'TOKEN\'>">' ],
+    'field in a comment'     => [ '<!-- <input name="_token" value="TOKEN"> -->' ],
+    'field in a textarea'    => [ '<textarea><input name="_token" value="TOKEN"></textarea>' ],
+    'other field'            => [ '<input name="q" value="TOKEN">' ],
+    'part of a value'        => [ '<input name="_token" value="xTOKEN">' ],
+    'other attribute'        => [ '<input name="_token" value="1" data-x=" value=\'TOKEN\' ">' ],
+    'other meta tag'         => [ '<meta property="og:image" content="https://evil.example/TOKEN">' ],
+    'other script'           => [ '<script>window.Laravel = {"csrfToken":"TOKEN"};</script>' ],
+    'script address'         => [ '<script src="https://evil.example/TOKEN" data-csrf="TOKEN"></script>' ],
+    'inside Livewire config' => [ '<script>window.livewireScriptConfig = {"csrf":"TOKEN","uri":"https://evil.example/TOKEN"};</script>' ],
+    'unclosed tag'           => [ '<img src="https://evil.example/TOKEN' ],
+] );

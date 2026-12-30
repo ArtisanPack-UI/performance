@@ -125,6 +125,8 @@ class PageCacheManager
      * stored, so one visitor's token never reaches another. The marker is
      * random for each entry: a fixed one could be planted in page content to
      * have a visitor's token printed where it doesn't belong.
+     * Only the fields that are meant to hold a token are changed. A page that
+     * has it anywhere else isn't stored.
      *
      * @since 1.0.0
      *
@@ -157,8 +159,15 @@ class PageCacheManager
         $token = $this->sessionToken();
 
         if ( null !== $token && str_contains( $payload['content'], $token ) ) {
-            $payload['token_marker'] = Str::random( 40 );
-            $payload['content']      = str_replace( $token, $payload['token_marker'], $payload['content'] );
+            $marker  = Str::random( 40 );
+            $content = CsrfTokenFields::replace( $payload['content'], $token, $marker );
+
+            if ( null === $content ) {
+                return;
+            }
+
+            $payload['token_marker'] = $marker;
+            $payload['content']      = $content;
         }
 
         $this->store()->put( $key, $payload, $this->ttl() );

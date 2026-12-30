@@ -44,7 +44,7 @@ Since 1.2.1 each page is stored per scheme, host and path, plus the headers in `
 | `cache_query_strings` | `false` | Store a separate copy for each query string |
 | `ignore_query_params` | `utm_*`, `gclid`, `fbclid` and similar | Parameters that never change the page. A request with only these can be served the stored copy of the plain address, but never stores one |
 
-**CSRF tokens:** the visitor's token is taken out before a page is stored, and each visitor gets their own. This needs a started session, so apply `PageCache` inside the `web` group. Anything else that belongs to one visitor, such as a cart count or a guest's name, is still stored with the page. Leave the middleware off those routes, or load that part separately.
+**CSRF tokens:** the visitor's token is taken out before a page is stored, and each visitor gets their own. This works for `@csrf` fields, the `csrf-token` meta tag, Livewire's scripts and this package's monitoring script. A page that has the token anywhere else, such as in a script of your own, isn't stored. Read it from the meta tag there. This needs a started session, so apply `PageCache` inside the `web` group. Anything else that belongs to one visitor, such as a cart count or a guest's name, is still stored with the page. Leave the middleware off those routes, or load that part separately.
 
 ## 3. Cache fragments
 

@@ -16,7 +16,7 @@ A security release for sites that use the page cache (`PERF_PAGE_CACHE=true` wit
 
 - **Pages are stored per host.** The cache key held only the path, so on an app that answers on more than one host, a page made for one could be served on another, with links to the wrong host.
 - **Query strings no longer share an entry.** With `page_cache.cache_query_strings` off (the default), `/search?q=a` could be answered with the page for `/search?q=b`. Requests with a query string now skip the cache, except for the parameters in `page_cache.ignore_query_params`.
-- **CSRF tokens are never stored.** A cached page held the token of the visitor it was made for. The token is now taken out before the page is stored, and each visitor gets their own, so forms on cached pages work too.
+- **CSRF tokens are never stored.** A cached page held the token of the visitor it was made for. The token is now taken out before the page is stored, and each visitor gets their own, so forms on cached pages work too. This happens only in `@csrf` fields, the `csrf-token` meta tag, Livewire's scripts and this package's monitoring script. A page with the token anywhere else isn't stored.
 
 ### Added
 
@@ -27,6 +27,7 @@ A security release for sites that use the page cache (`PERF_PAGE_CACHE=true` wit
 - Pages cached by 1.2.0 aren't used any more. Run `php artisan perf:purge-cache --type=page` after deploying to remove them.
 - If your pages use query strings for things like pagination and you want those cached, turn on `page_cache.cache_query_strings`.
 - Run the `PageCache` middleware after `StartSession` (inside the `web` group). Outside it, pages that contain a CSRF token aren't served from the cache.
+- If a script of your own prints the token (`window.Laravel = { csrfToken: … }`), read it from the `csrf-token` meta tag instead. Pages that print it elsewhere aren't stored.
 - `perf:warm-cache` fills the cache for the host in the URLs it requests, so `APP_URL` has to match the address that visitors use.
 
 ## [1.2.0] - 2026-10-22
